@@ -40,6 +40,7 @@
 #include "array_api_standard.h"
 
 #include <stdlib.h>
+#include <type_traits>
 
 #include "binop_override.h"
 
@@ -47,11 +48,13 @@
  * used for allocating a single scalar, so use the default numpy
  * memory allocators instead of the (maybe) user overrides
  */
-NPY_NO_EXPORT void *
-npy_alloc_cache_zero(size_t nmemb, size_t size);
+extern "C" {
+    NPY_NO_EXPORT void *
+    npy_alloc_cache_zero(size_t nmemb, size_t size);
 
-NPY_NO_EXPORT void
-npy_free_cache(void * p, npy_uintp sz);
+    NPY_NO_EXPORT void
+    npy_free_cache(void * p, npy_uintp sz);
+}
 
 NPY_NO_EXPORT PyBoolScalarObject _PyArrayScalar_BoolValues[] = {
     {PyObject_HEAD_INIT(&PyBoolArrType_Type) 0},
@@ -66,18 +69,24 @@ NPY_NO_EXPORT PyTypeObject PyTimeIntegerArrType_Type;
  * single inheritance)
  */
 
-/**begin repeat
- * #name = number, integer, signedinteger, unsignedinteger, inexact,
- *         floating, complexfloating, flexible, character#
- * #NAME = Number, Integer, SignedInteger, UnsignedInteger, Inexact,
- *         Floating, ComplexFloating, Flexible, Character#
- */
-NPY_NO_EXPORT PyTypeObject Py@NAME@ArrType_Type = {
-    PyVarObject_HEAD_INIT(NULL, 0)
-    .tp_name = "numpy.@name@",
-    .tp_basicsize = sizeof(PyObject),
-};
-/**end repeat**/
+constexpr static PyTypeObject make_pyarr_type(const char* tp_name_) {
+    // we initialize in-line because in MSVC:
+    // error C7555: use of designated initializers requires at least '/std:c++20'
+    PyTypeObject t = { PyVarObject_HEAD_INIT(NULL, 0) };
+    t.tp_name = tp_name_;
+    t.tp_basicsize = sizeof(PyObject);
+    return t;
+}
+
+PyTypeObject PyNumberArrType_Type = make_pyarr_type("numpy.number");
+PyTypeObject PyIntegerArrType_Type = make_pyarr_type("numpy.integer");
+PyTypeObject PySignedIntegerArrType_Type = make_pyarr_type("numpy.signedinteger");
+PyTypeObject PyUnsignedIntegerArrType_Type = make_pyarr_type("numpy.unsignedinteger");
+PyTypeObject PyInexactArrType_Type = make_pyarr_type("numpy.inexact");
+PyTypeObject PyFloatingArrType_Type = make_pyarr_type("numpy.floating");
+PyTypeObject PyComplexFloatingArrType_Type = make_pyarr_type("numpy.complexfloating");
+PyTypeObject PyFlexibleArrType_Type = make_pyarr_type("numpy.flexible");
+PyTypeObject PyCharacterArrType_Type = make_pyarr_type("numpy.character");
 
 static PyObject *
 gentype_alloc(PyTypeObject *type, Py_ssize_t nitems)
@@ -125,7 +134,7 @@ gentype_free(PyObject *v)
 
 static PyObject *
 gentype_generic_method(PyObject *self, PyObject *args, PyObject *kwds,
-        char *str)
+        const char *str)
 {
     PyObject *arr, *meth, *ret;
 
@@ -284,23 +293,9 @@ static PyObject *
 gentype_multiply(PyObject *m1, PyObject *m2);
 
 
-/**begin repeat
- *
- * #name = add, multiply, subtract, remainder, divmod,
- *         lshift, rshift, and, xor, or, floor_divide, true_divide#
- * #ufunc = add, multiply, subtract, remainder, divmod,
- *         left_shift, right_shift, bitwise_and, bitwise_xor, bitwise_or,
- *         floor_divide, true_divide#
- * #func = Add, Multiply, Subtract, Remainder, Divmod,
- *         Lshift, Rshift, And, Xor, Or, FloorDivide, TrueDivide#
- * #suff = _gen, _gen,,,,,,,,,,#
- */
-/* NOTE: We suffix the name for functions requiring special handling first. */
 static PyObject *
-gentype_@name@@suff@(PyObject *m1, PyObject *m2)
+gentype_binop1(PyObject *m1, PyObject *m2, binaryfunc func, PyObject *ufunc)
 {
-    BINOP_GIVE_UP_IF_NEEDED(m1, m2, nb_@name@, gentype_@name@);
-
     PyObject *self = NULL;
     PyObject *other = NULL;
     PyObject *self_op, *other_op;
@@ -319,10 +314,10 @@ gentype_@name@@suff@(PyObject *m1, PyObject *m2)
     if (self_op != NULL) {
         PyObject *res;
         if (self == m1) {
-            res = PyNumber_@func@(self_op, m2);
+            res = func(self_op, m2);
         }
         else {
-            res = PyNumber_@func@(m1, self_op);
+            res = func(m1, self_op);
         }
         Py_DECREF(self_op);
         return res;
@@ -331,10 +326,10 @@ gentype_@name@@suff@(PyObject *m1, PyObject *m2)
         /* Call the corresponding ufunc (with the array) */
         PyObject *res;
         if (self == m1) {
-            res = PyArray_GenericBinaryFunction(m1, other_op, n_ops.@ufunc@);
+            res = PyArray_GenericBinaryFunction(m1, other_op, ufunc);
         }
         else {
-            res = PyArray_GenericBinaryFunction(other_op, m2, n_ops.@ufunc@);
+            res = PyArray_GenericBinaryFunction(other_op, m2, ufunc);
         }
         Py_DECREF(other_op);
         return res;
@@ -345,7 +340,28 @@ gentype_@name@@suff@(PyObject *m1, PyObject *m2)
     }
 }
 
-/**end repeat**/
+#define DEF_BINOP(name, slot_name, func, ufunc, test_func)      \
+    static PyObject* name(PyObject *m1, PyObject *m2) {         \
+        BINOP_GIVE_UP_IF_NEEDED(m1, m2, slot_name, test_func);  \
+        return gentype_binop1(m1, m2, func, ufunc);             \
+    }
+
+/* NOTE: We suffix with _gen for functions requiring special handling first. */
+DEF_BINOP(gentype_add_gen,      nb_add,          PyNumber_Add,         n_ops.add,          gentype_add)
+DEF_BINOP(gentype_multiply_gen, nb_multiply,     PyNumber_Multiply,    n_ops.multiply,     gentype_multiply)
+
+DEF_BINOP(gentype_subtract,     nb_subtract,     PyNumber_Subtract,    n_ops.subtract,     gentype_subtract)
+DEF_BINOP(gentype_remainder,    nb_remainder,    PyNumber_Remainder,   n_ops.remainder,    gentype_remainder)
+DEF_BINOP(gentype_divmod,       nb_divmod,       PyNumber_Divmod,      n_ops.divmod,       gentype_divmod)
+DEF_BINOP(gentype_lshift,       nb_lshift,       PyNumber_Lshift,      n_ops.left_shift,   gentype_lshift)
+DEF_BINOP(gentype_rshift,       nb_rshift,       PyNumber_Rshift,      n_ops.right_shift,  gentype_rshift)
+DEF_BINOP(gentype_and,          nb_and,          PyNumber_And,         n_ops.bitwise_and,  gentype_and)
+DEF_BINOP(gentype_xor,          nb_xor,          PyNumber_Xor,         n_ops.bitwise_xor,  gentype_xor)
+DEF_BINOP(gentype_or,           nb_or,           PyNumber_Or,          n_ops.bitwise_or,   gentype_or)
+DEF_BINOP(gentype_floor_divide, nb_floor_divide, PyNumber_FloorDivide, n_ops.floor_divide, gentype_floor_divide)
+DEF_BINOP(gentype_true_divide,  nb_true_divide,  PyNumber_TrueDivide,  n_ops.true_divide,  gentype_true_divide)
+
+#undef DEF_BINOP
 
 /*
  * The following operators use the above, but require specialization.
@@ -460,34 +476,30 @@ gentype_power(PyObject *m1, PyObject *m2, PyObject *modulo)
     }
 }
 
+#define DEF_BIT_COUNT(fname, npy_type, ScalarName, npy_popcount_func, ConvertFrom) \
+    static PyObject *                                                              \
+    fname(PyObject *self, PyObject *NPY_UNUSED(args))                              \
+    {                                                                              \
+        npy_type scalar = PyArrayScalar_VAL(self, ScalarName);                     \
+        uint8_t count = npy_popcount_func(scalar);                                 \
+        return ConvertFrom(count);                                                 \
+    }
 
-/**begin repeat
- * #TYPE    = BYTE, UBYTE, SHORT, USHORT, INT, UINT,
- *            LONG, ULONG, LONGLONG, ULONGLONG#
- * #type    = npy_byte, npy_ubyte, npy_short, npy_ushort, npy_int, npy_uint,
- *            npy_long, npy_ulong, npy_longlong, npy_ulonglong#
- * #c       = hh, uhh, h, uh,, u, l, ul, ll, ull#
- * #Name    = Byte, UByte, Short, UShort, Int, UInt,
- *            Long, ULong, LongLong, ULongLong#
- * #convert = Long*8, LongLong*2#
- */
+DEF_BIT_COUNT(npy_byte_bit_count,      npy_byte,      Byte,      npy_popcounthh,  PyLong_FromLong)
+DEF_BIT_COUNT(npy_ubyte_bit_count,     npy_ubyte,     UByte,     npy_popcountuhh, PyLong_FromLong)
+DEF_BIT_COUNT(npy_short_bit_count,     npy_short,     Short,     npy_popcounth,   PyLong_FromLong)
+DEF_BIT_COUNT(npy_ushort_bit_count,    npy_ushort,    UShort,    npy_popcountuh,  PyLong_FromLong)
+DEF_BIT_COUNT(npy_int_bit_count,       npy_int,       Int,       npy_popcount,    PyLong_FromLong)
+DEF_BIT_COUNT(npy_uint_bit_count,      npy_uint,      UInt,      npy_popcountu,   PyLong_FromLong)
+DEF_BIT_COUNT(npy_long_bit_count,      npy_long,      Long,      npy_popcountl,   PyLong_FromLong)
+DEF_BIT_COUNT(npy_ulong_bit_count,     npy_ulong,     ULong,     npy_popcountul,  PyLong_FromLong)
+DEF_BIT_COUNT(npy_longlong_bit_count,  npy_longlong,  LongLong,  npy_popcountll,  PyLong_FromLongLong)
+DEF_BIT_COUNT(npy_ulonglong_bit_count, npy_ulonglong, ULongLong, npy_popcountull, PyLong_FromLongLong)
+
+#undef DEF_BIT_COUNT
+
 static PyObject *
-@type@_bit_count(PyObject *self, PyObject *NPY_UNUSED(args))
-{
-    @type@ scalar = PyArrayScalar_VAL(self, @Name@);
-    uint8_t count = npy_popcount@c@(scalar);
-    PyObject *result = PyLong_From@convert@(count);
-
-    return result;
-}
-/**end repeat**/
-
-/**begin repeat
- *
- * #name = positive, negative, absolute, invert, int, float#
- */
-static PyObject *
-gentype_@name@(PyObject *m1)
+gentype_unary_op1(PyObject *m1, unaryfunc func)
 {
     PyObject *arr, *ret;
 
@@ -495,11 +507,25 @@ gentype_@name@(PyObject *m1)
     if (arr == NULL) {
         return NULL;
     }
-    ret = Py_TYPE(arr)->tp_as_number->nb_@name@(arr);
+    ret = func(arr);
     Py_DECREF(arr);
     return ret;
 }
-/**end repeat**/
+
+#define DEF_UN_OP(fname, func)               \
+    static PyObject *                        \
+    fname(PyObject *m1) {                    \
+        return gentype_unary_op1(m1, func);  \
+    }
+
+DEF_UN_OP(gentype_positive, PyNumber_Positive)
+DEF_UN_OP(gentype_negative, PyNumber_Negative)
+DEF_UN_OP(gentype_absolute, PyNumber_Absolute)
+DEF_UN_OP(gentype_invert,   PyNumber_Invert)
+DEF_UN_OP(gentype_int,      PyNumber_Long)
+DEF_UN_OP(gentype_float,    PyNumber_Float)
+
+#undef DEF_UN_OP
 
 static int
 gentype_nonzero_number(PyObject *m1)
@@ -728,18 +754,18 @@ stringtype_@form@(PyObject *self)
 {
     const npy_char *dptr, *ip;
     Py_ssize_t len;
-    PyObject *new;
+    PyObject *new_;
     PyObject *ret;
 
     ip = PyBytes_AS_STRING(self);
     len = PyBytes_GET_SIZE(self);
     for(dptr = ip + len - 1; len > 0 && *dptr == 0; len--, dptr--);
-    new = PyBytes_FromStringAndSize(ip, len);
-    if (new == NULL) {
+    new_ = PyBytes_FromStringAndSize(ip, len);
+    if (new_ == NULL) {
         return NULL;
     }
-    ret = PyBytes_Type.tp_@form@(new);
-    Py_DECREF(new);
+    ret = PyBytes_Type.tp_@form@(new_);
+    Py_DECREF(new_);
 #ifdef IS_repr
     if (ret == NULL) {
         return NULL;
@@ -772,7 +798,7 @@ unicodetype_@form@(PyObject *self)
 {
     Py_UCS4 *dptr, *ip;
     Py_ssize_t len;
-    PyObject *new;
+    PyObject *new_;
     PyObject *ret;
 
     /* PyUnicode_READY is called by PyUnicode_GetLength */
@@ -782,13 +808,13 @@ unicodetype_@form@(PyObject *self)
         return NULL;
     }
     for(dptr = ip + len - 1; len > 0 && *dptr == 0; len--, dptr--);
-    new = PyUnicode_FromKindAndData(PyUnicode_4BYTE_KIND, ip, len);
-    if (new == NULL) {
+    new_ = PyUnicode_FromKindAndData(PyUnicode_4BYTE_KIND, ip, len);
+    if (new_ == NULL) {
         PyMem_Free(ip);
         return NULL;
     }
-    ret = PyUnicode_Type.tp_@form@(new);
-    Py_DECREF(new);
+    ret = PyUnicode_Type.tp_@form@(new_);
+    Py_DECREF(new_);
     PyMem_Free(ip);
 
 #ifdef IS_repr
@@ -1074,7 +1100,7 @@ datetimetype_str(PyObject *self)
     return PyUnicode_FromString(iso);
 }
 
-static char *_datetime_verbose_strings[NPY_DATETIME_NUMUNITS] = {
+static const char *_datetime_verbose_strings[NPY_DATETIME_NUMUNITS] = {
     "years",
     "months",
     "weeks",
@@ -1097,7 +1123,7 @@ timedeltatype_str(PyObject *self)
 {
     PyTimedeltaScalarObject *scal;
     PyObject *ret;
-    char *basestr = "invalid";
+    const char *basestr = "invalid";
 
     if (!PyArray_IsScalar(self, Timedelta)) {
         PyErr_SetString(PyExc_RuntimeError,
@@ -1564,29 +1590,35 @@ clongdoubletype_long(PyObject *self)
     return npy_longdouble_to_PyLong(val);
 }
 
-static PyNumberMethods gentype_as_number = {
-    .nb_add = (binaryfunc)gentype_add,
-    .nb_subtract = (binaryfunc)gentype_subtract,
-    .nb_multiply = (binaryfunc)gentype_multiply,
-    .nb_remainder = (binaryfunc)gentype_remainder,
-    .nb_divmod = (binaryfunc)gentype_divmod,
-    .nb_power = (ternaryfunc)gentype_power,
-    .nb_negative = (unaryfunc)gentype_negative,
-    .nb_positive = (unaryfunc)gentype_positive,
-    .nb_absolute = (unaryfunc)gentype_absolute,
-    .nb_bool = (inquiry)gentype_nonzero_number,
-    .nb_invert = (unaryfunc)gentype_invert,
-    .nb_lshift = (binaryfunc)gentype_lshift,
-    .nb_rshift = (binaryfunc)gentype_rshift,
-    .nb_and = (binaryfunc)gentype_and,
-    .nb_xor = (binaryfunc)gentype_xor,
-    .nb_or = (binaryfunc)gentype_or,
-    .nb_int = (unaryfunc)gentype_int,
-    .nb_float = (unaryfunc)gentype_float,
-    .nb_floor_divide = (binaryfunc)gentype_floor_divide,
-    .nb_true_divide = (binaryfunc)gentype_true_divide,
-};
+constexpr static PyNumberMethods make_gentype_as_number() {
+    // we initialize in-line because in MSVC:
+    // error C7555: use of designated initializers requires at least '/std:c++20'
+    PyNumberMethods t = {};
+    t.nb_add = (binaryfunc)gentype_add;
+    t.nb_subtract = (binaryfunc)gentype_subtract;
+    t.nb_multiply = (binaryfunc)gentype_multiply;
+    t.nb_remainder = (binaryfunc)gentype_remainder;
+    t.nb_divmod = (binaryfunc)gentype_divmod;
+    t.nb_power = (ternaryfunc)gentype_power;
+    t.nb_negative = (unaryfunc)gentype_negative;
+    t.nb_positive = (unaryfunc)gentype_positive;
+    t.nb_absolute = (unaryfunc)gentype_absolute;
+    t.nb_bool = (inquiry)gentype_nonzero_number;
+    t.nb_invert = (unaryfunc)gentype_invert;
+    t.nb_lshift = (binaryfunc)gentype_lshift;
+    t.nb_rshift = (binaryfunc)gentype_rshift;
+    t.nb_and = (binaryfunc)gentype_and;
+    t.nb_xor = (binaryfunc)gentype_xor;
+    t.nb_or = (binaryfunc)gentype_or;
+    t.nb_int = (unaryfunc)gentype_int;
+    t.nb_float = (unaryfunc)gentype_float;
+    t.nb_floor_divide = (binaryfunc)gentype_floor_divide;
+    t.nb_true_divide = (binaryfunc)gentype_true_divide;
+    
+    return t;
+}
 
+PyNumberMethods gentype_as_number = make_gentype_as_number();
 
 static PyObject *
 gentype_richcompare(PyObject *self, PyObject *other, int cmp_op)
@@ -1909,7 +1941,7 @@ gentype_imag_get(PyObject *self, void *NPY_UNUSED(ignored))
         int elsize;
         typecode = PyArray_DescrFromScalar(self);
         elsize = typecode->elsize;
-        temp = npy_alloc_cache_zero(1, elsize);
+        temp = (char*)npy_alloc_cache_zero(1, elsize);
         ret = PyArray_Scalar(temp, typecode, NULL);
         npy_free_cache(temp, elsize);
     }
@@ -2103,9 +2135,9 @@ static PyObject *
 gentype_byteswap(PyObject *self, PyObject *args, PyObject *kwds)
 {
     npy_bool inplace = NPY_FALSE;
-    static char *kwlist[] = {"inplace", NULL};
+    static const char *kwlist[] = {"inplace", NULL};
 
-    if (!PyArg_ParseTupleAndKeywords(args, kwds, "|O&:byteswap", kwlist,
+    if (!PyArg_ParseTupleAndKeywords(args, kwds, "|O&:byteswap", (char **)kwlist,
                                      PyArray_BoolConverter, &inplace)) {
         return NULL;
     }
@@ -2118,13 +2150,13 @@ gentype_byteswap(PyObject *self, PyObject *args, PyObject *kwds)
         /* get the data, copyswap it and pass it to a new Array scalar */
         char *data;
         PyArray_Descr *descr;
-        PyObject *new;
+        PyObject *new_;
         char *newmem;
 
         descr = PyArray_DescrFromScalar(self);
-        data = (void *)scalar_value(self, descr);
+        data = (char*)scalar_value(self, descr);
 
-        newmem = PyObject_Malloc(descr->elsize);
+        newmem = (char*)PyObject_Malloc(descr->elsize);
         if (newmem == NULL) {
             Py_DECREF(descr);
             return PyErr_NoMemory();
@@ -2132,10 +2164,10 @@ gentype_byteswap(PyObject *self, PyObject *args, PyObject *kwds)
         else {
             PyDataType_GetArrFuncs(descr)->copyswap(newmem, data, 1, NULL);
         }
-        new = PyArray_Scalar(newmem, descr, NULL);
+        new_ = PyArray_Scalar(newmem, descr, NULL);
         PyObject_Free(newmem);
         Py_DECREF(descr);
-        return new;
+        return new_;
     }
 }
 
@@ -2166,9 +2198,9 @@ gentype_@name@(PyObject *self, PyObject *args, PyObject *kwds)
 static PyObject *
 @name@type_dunder_round(PyObject *self, PyObject *args, PyObject *kwds)
 {
-    static char *kwlist[] = {"ndigits", NULL};
+    static const char *kwlist[] = {"ndigits", NULL};
     PyObject *ndigits = Py_None;
-    if (!PyArg_ParseTupleAndKeywords(args, kwds, "|O:__round__", kwlist, &ndigits)) {
+    if (!PyArg_ParseTupleAndKeywords(args, kwds, "|O:__round__", (char **)(kwlist), &ndigits)) {
         return NULL;
     }
 
@@ -2309,7 +2341,7 @@ gentype_reduce(PyObject *self, PyObject *NPY_UNUSED(args))
     }
 
     if (PyObject_GetBuffer(self, &view, PyBUF_SIMPLE) >= 0) {
-        buffer = view.buf;
+        buffer = static_cast<char*>(view.buf);
         buflen = view.len;
         /*
          * Both of the deprecated functions PyObject_AsWriteBuffer and
@@ -2457,41 +2489,53 @@ numbertype_class_getitem(PyObject *cls, PyObject *args)
  * to Python complex
  */
 
-/**begin repeat
- * #name = cfloat, clongdouble#
- * #Name = CFloat, CLongDouble#
- * #NAME = CFLOAT, CLONGDOUBLE#
- * #n = f, l#
- */
+template <typename T, typename PT>
 static PyObject *
-@name@_complex(PyObject *self, PyObject *NPY_UNUSED(args),
-               PyObject *NPY_UNUSED(kwds))
+dunder_complex_impl(PyObject *self, PyObject *args)
 {
-    return PyComplex_FromDoubles(npy_creal@n@(PyArrayScalar_VAL(self, @Name@)),
-                                 npy_cimag@n@(PyArrayScalar_VAL(self, @Name@)));
+    T obval = ((PT*)self)->obval;
+    if constexpr (std::is_same_v<T, npy_cfloat>) {
+        return PyComplex_FromDoubles(npy_crealf(obval), npy_cimagf(obval));
+    } else if constexpr (std::is_same_v<T, npy_clongdouble>){
+        return PyComplex_FromDoubles(npy_creall(obval), npy_cimagl(obval));
+    }
 }
-/**end repeat**/
 
-/**begin repeat
- *  #name = half, float, double, longdouble#
- *  #Name = Half, Float, Double, LongDouble#
- *  #is_half = 1,0,0,0#
- *  #c    = f, f, , l#
- *  #convert = PyLong_FromDouble, PyLong_FromDouble, PyLong_FromDouble,
- *             npy_longdouble_to_PyLong#
- *  #
- */
+
+// probably should be in it's arrayscalars.cpp file
+template <typename T>
+constexpr static auto get_npy_floor_func() {
+    if constexpr (std::is_same_v<T, npy_half> || std::is_same_v<T, npy_float>) {
+        return npy_floorf;
+    } else if constexpr (std::is_same_v<T, npy_double>) {
+        return static_cast<double(*)(double)>(npy_floor);
+    } else if constexpr (std::is_same_v<T, npy_longdouble>) {
+        return npy_floorl;
+    }
+}
+
+
 /* Heavily copied from the builtin float.as_integer_ratio */
+template <typename T, typename PT>
 static PyObject *
-@name@_as_integer_ratio(PyObject *self, PyObject *NPY_UNUSED(args))
+as_integer_ratio_impl(PyObject *self, PyObject *args)
 {
-#if @is_half@
-    npy_double val = npy_half_to_double(PyArrayScalar_VAL(self, @Name@));
-    npy_double frac;
-#else
-    npy_@name@ val = PyArrayScalar_VAL(self, @Name@);
-    npy_@name@ frac;
-#endif
+    auto val = [&self]() {
+        auto obval = ((PT*)self)->obval;
+        if constexpr (std::is_same_v<T, npy_half>) {
+            return npy_half_to_double(obval);
+        } else {
+            return obval;
+        }
+    }();
+
+    auto frac = []() {
+        if constexpr (std::is_same_v<T, npy_half>) {
+            return npy_double{};
+        } else {
+            return T{};
+        }
+    }();
     int exponent;
 
     PyObject *py_exponent = NULL;
@@ -2511,16 +2555,31 @@ static PyObject *
         return NULL;
     }
 
-    frac = npy_frexp@c@(val, &exponent); /* val == frac * 2**exponent exactly */
+    /* val == frac * 2**exponent exactly */
+    if constexpr (std::is_same_v<T, npy_half> || std::is_same_v<T, npy_float>) {
+        frac = npy_frexpf(val, &exponent);
+    } else if constexpr (std::is_same_v<T, npy_double>) {
+        frac = npy_frexp(val, &exponent);
+    } else if constexpr (std::is_same_v<T, npy_longdouble>) {
+        frac = npy_frexpl(val, &exponent);
+    }
+
+    constexpr auto floor_func = get_npy_floor_func<T>();
 
     /* This relies on the floating point type being base 2 to converge */
-    while (frac != npy_floor@c@(frac)) {
+    while (frac != floor_func(frac)) {
         frac *= 2.0;
         exponent--;
     }
 
     /* self == frac * 2**exponent exactly and frac is integral. */
-    numerator = @convert@(frac);
+    if constexpr (std::is_same_v<T, npy_half> 
+                    || std::is_same_v<T, npy_float> 
+                    || std::is_same_v<T, npy_double>) {
+        numerator = PyLong_FromDouble(frac);
+    } else if (std::is_same_v<T, npy_longdouble>){
+        numerator = npy_longdouble_to_PyLong(frac);
+    }
     if (numerator == NULL)
         goto error;
     denominator = PyLong_FromLong(1);
@@ -2554,22 +2613,20 @@ error:
     Py_XDECREF(numerator);
     return result_pair;
 }
-/**end repeat**/
 
-/**begin repeat
- *  #name = half, float, double, longdouble#
- *  #Name = Half, Float, Double, LongDouble#
- *  #is_half = 1,0,0,0#
- *  #c    = f, f, , l#
- */
+
+template <typename T, typename PT>
 static PyObject *
-@name@_is_integer(PyObject *self, PyObject *NPY_UNUSED(args))
+is_integer_impl(PyObject *self, PyObject *NPY_UNUSED(args))
 {
-#if @is_half@
-    npy_double val = npy_half_to_double(PyArrayScalar_VAL(self, @Name@));
-#else
-    npy_@name@ val = PyArrayScalar_VAL(self, @Name@);
-#endif
+    auto val = [&self]() {
+        auto obval = ((PT*)self)->obval;
+        if constexpr (std::is_same_v<T, npy_half>) {
+            return npy_half_to_double(obval);
+        } else {
+            return obval;
+        }
+    }();
     PyObject *ret;
 
     if (npy_isnan(val)) {
@@ -2579,16 +2636,21 @@ static PyObject *
         Py_RETURN_FALSE;
     }
 
-    ret = (npy_floor@c@(val) == val) ? Py_True : Py_False;
+    constexpr auto floor_func = get_npy_floor_func<T>();
+    ret = (floor_func(val) == val) ? Py_True : Py_False;
     Py_INCREF(ret);
     return ret;
 }
-/**end repeat**/
+
 
 static PyObject *
 integer_is_integer(PyObject *self, PyObject *NPY_UNUSED(args)) {
     Py_RETURN_TRUE;
 }
+
+//====================
+// method definitions
+//====================
 
 /*
  * need to fill in doc-strings for these methods on import -- copy from
@@ -2841,30 +2903,39 @@ static PyMethodDef numbertype_methods[] = {
     {NULL, NULL, 0, NULL}  /* sentinel */
 };
 
-/**begin repeat
- * #name = boolean,datetime#
- */
-static PyMethodDef @name@type_methods[] = {
+static PyMethodDef booleantype_methods[] = {
     /* for typing */
     {"__class_getitem__", Py_GenericAlias, METH_CLASS | METH_O, NULL},
     {NULL, NULL, 0, NULL} /* sentinel */
 };
-/**end repeat**/
 
-/**begin repeat
- * #name = cfloat,clongdouble#
- */
-static PyMethodDef @name@type_methods[] = {
+static PyMethodDef datetimetype_methods[] = {
+    /* for typing */
+    {"__class_getitem__", Py_GenericAlias, METH_CLASS | METH_O, NULL},
+    {NULL, NULL, 0, NULL} /* sentinel */
+};
+
+static PyMethodDef cfloattype_methods[] = {
     {"__complex__",
-        (PyCFunction)@name@_complex,
-        METH_VARARGS | METH_KEYWORDS, NULL},
+        dunder_complex_impl<npy_cfloat, PyCFloatScalarObject>,
+        METH_NOARGS, NULL},
     /* for typing */
     {"__class_getitem__",
         (PyCFunction)numbertype_class_getitem,
         METH_CLASS | METH_O, NULL},
     {NULL, NULL, 0, NULL}
 };
-/**end repeat**/
+
+static PyMethodDef clongdoubletype_methods[] = {
+    {"__complex__",
+        dunder_complex_impl<npy_clongdouble, PyCLongDoubleScalarObject>,
+        METH_NOARGS, NULL},
+    /* for typing */
+    {"__class_getitem__",
+        (PyCFunction)numbertype_class_getitem,
+        METH_CLASS | METH_O, NULL},
+    {NULL, NULL, 0, NULL}
+};
 
 static PyMethodDef floatingtype_methods[] = {
     /* Hook for the round() builtin */
@@ -2885,15 +2956,12 @@ static PyMethodDef integertype_methods[] = {
     {NULL, NULL, 0, NULL} /* sentinel */
 };
 
-/**begin repeat
- * #name = half,float,double,longdouble#
- */
-static PyMethodDef @name@type_methods[] = {
+static PyMethodDef halftype_methods[] = {
     {"as_integer_ratio",
-        (PyCFunction)@name@_as_integer_ratio,
+        as_integer_ratio_impl<npy_half, PyHalfScalarObject>,
         METH_NOARGS, NULL},
     {"is_integer",
-        (PyCFunction)@name@_is_integer,
+        is_integer_impl<npy_half, PyHalfScalarObject>,
         METH_NOARGS, NULL},
     /* for typing */
     {"__class_getitem__",
@@ -2901,35 +2969,178 @@ static PyMethodDef @name@type_methods[] = {
         METH_CLASS | METH_O, NULL},
     {NULL, NULL, 0, NULL}
 };
-/**end repeat**/
 
-/**begin repeat
- * #name = timedelta, cdouble#
- */
-static PyMethodDef @name@type_methods[] = {
+static PyMethodDef floattype_methods[] = {
+    {"as_integer_ratio",
+        as_integer_ratio_impl<npy_float, PyFloatScalarObject>,
+        METH_NOARGS, NULL},
+    {"is_integer",
+        is_integer_impl<npy_float, PyFloatScalarObject>,
+        METH_NOARGS, NULL},
     /* for typing */
     {"__class_getitem__",
         (PyCFunction)numbertype_class_getitem,
         METH_CLASS | METH_O, NULL},
     {NULL, NULL, 0, NULL}
 };
-/**end repeat**/
 
-/**begin repeat
- * #name = byte, ubyte, short, ushort, int, uint,
- *         long, ulong, longlong, ulonglong#
- */
-static PyMethodDef @name@type_methods[] = {
+static PyMethodDef doubletype_methods[] = {
+    {"as_integer_ratio",
+        as_integer_ratio_impl<npy_double, PyDoubleScalarObject>,
+        METH_NOARGS, NULL},
+    {"is_integer",
+        is_integer_impl<npy_double, PyDoubleScalarObject>,
+        METH_NOARGS, NULL},
+    /* for typing */
+    {"__class_getitem__",
+        (PyCFunction)numbertype_class_getitem,
+        METH_CLASS | METH_O, NULL},
+    {NULL, NULL, 0, NULL}
+};
+
+static PyMethodDef longdoubletype_methods[] = {
+    {"as_integer_ratio",
+        as_integer_ratio_impl<npy_longdouble, PyLongDoubleScalarObject>,
+        METH_NOARGS, NULL},
+    {"is_integer",
+        is_integer_impl<npy_longdouble, PyLongDoubleScalarObject>,
+        METH_NOARGS, NULL},
+    /* for typing */
+    {"__class_getitem__",
+        (PyCFunction)numbertype_class_getitem,
+        METH_CLASS | METH_O, NULL},
+    {NULL, NULL, 0, NULL}
+};
+
+static PyMethodDef timedeltatype_methods[] = {
+    /* for typing */
+    {"__class_getitem__",
+        (PyCFunction)numbertype_class_getitem,
+        METH_CLASS | METH_O, NULL},
+    {NULL, NULL, 0, NULL}
+};
+
+static PyMethodDef cdoubletype_methods[] = {
+    /* for typing */
+    {"__class_getitem__",
+        (PyCFunction)numbertype_class_getitem,
+        METH_CLASS | METH_O, NULL},
+    {NULL, NULL, 0, NULL}
+};
+
+static PyMethodDef bytetype_methods[] = {
     /* for typing */
     {"__class_getitem__",
         (PyCFunction)numbertype_class_getitem,
         METH_CLASS | METH_O, NULL},
     {"bit_count",
-        (PyCFunction)npy_@name@_bit_count,
+        (PyCFunction)npy_byte_bit_count,
         METH_NOARGS, NULL},
     {NULL, NULL, 0, NULL} /* sentinel */
 };
-/**end repeat**/
+
+static PyMethodDef ubytetype_methods[] = {
+    /* for typing */
+    {"__class_getitem__",
+        (PyCFunction)numbertype_class_getitem,
+        METH_CLASS | METH_O, NULL},
+    {"bit_count",
+        (PyCFunction)npy_ubyte_bit_count,
+        METH_NOARGS, NULL},
+    {NULL, NULL, 0, NULL} /* sentinel */
+};
+
+static PyMethodDef shorttype_methods[] = {
+    /* for typing */
+    {"__class_getitem__",
+        (PyCFunction)numbertype_class_getitem,
+        METH_CLASS | METH_O, NULL},
+    {"bit_count",
+        (PyCFunction)npy_short_bit_count,
+        METH_NOARGS, NULL},
+    {NULL, NULL, 0, NULL} /* sentinel */
+};
+
+static PyMethodDef ushorttype_methods[] = {
+    /* for typing */
+    {"__class_getitem__",
+        (PyCFunction)numbertype_class_getitem,
+        METH_CLASS | METH_O, NULL},
+    {"bit_count",
+        (PyCFunction)npy_ushort_bit_count,
+        METH_NOARGS, NULL},
+    {NULL, NULL, 0, NULL} /* sentinel */
+};
+
+static PyMethodDef inttype_methods[] = {
+    /* for typing */
+    {"__class_getitem__",
+        (PyCFunction)numbertype_class_getitem,
+        METH_CLASS | METH_O, NULL},
+    {"bit_count",
+        (PyCFunction)npy_int_bit_count,
+        METH_NOARGS, NULL},
+    {NULL, NULL, 0, NULL} /* sentinel */
+};
+
+static PyMethodDef uinttype_methods[] = {
+    /* for typing */
+    {"__class_getitem__",
+        (PyCFunction)numbertype_class_getitem,
+        METH_CLASS | METH_O, NULL},
+    {"bit_count",
+        (PyCFunction)npy_uint_bit_count,
+        METH_NOARGS, NULL},
+    {NULL, NULL, 0, NULL} /* sentinel */
+};
+
+static PyMethodDef longtype_methods[] = {
+    /* for typing */
+    {"__class_getitem__",
+        (PyCFunction)numbertype_class_getitem,
+        METH_CLASS | METH_O, NULL},
+    {"bit_count",
+        (PyCFunction)npy_long_bit_count,
+        METH_NOARGS, NULL},
+    {NULL, NULL, 0, NULL} /* sentinel */
+};
+
+static PyMethodDef ulongtype_methods[] = {
+    /* for typing */
+    {"__class_getitem__",
+        (PyCFunction)numbertype_class_getitem,
+        METH_CLASS | METH_O, NULL},
+    {"bit_count",
+        (PyCFunction)npy_ulong_bit_count,
+        METH_NOARGS, NULL},
+    {NULL, NULL, 0, NULL} /* sentinel */
+};
+
+static PyMethodDef longlongtype_methods[] = {
+    /* for typing */
+    {"__class_getitem__",
+        (PyCFunction)numbertype_class_getitem,
+        METH_CLASS | METH_O, NULL},
+    {"bit_count",
+        (PyCFunction)npy_longlong_bit_count,
+        METH_NOARGS, NULL},
+    {NULL, NULL, 0, NULL} /* sentinel */
+};
+
+static PyMethodDef ulonglongtype_methods[] = {
+    /* for typing */
+    {"__class_getitem__",
+        (PyCFunction)numbertype_class_getitem,
+        METH_CLASS | METH_O, NULL},
+    {"bit_count",
+        (PyCFunction)npy_ulonglong_bit_count,
+        METH_NOARGS, NULL},
+    {NULL, NULL, 0, NULL} /* sentinel */
+};
+
+//========================
+// end method definitions
+//========================
 
 
 /************* As_mapping functions for void array scalar ************/
@@ -3037,7 +3248,7 @@ static int
 voidtype_ass_subscript(PyVoidScalarObject *self, PyObject *ind, PyObject *val)
 {
     npy_intp n;
-    char *msg = "invalid index";
+    const char *msg = "invalid index";
     PyObject *args;
 
     if (!PyDataType_HASFIELDS(self->descr)) {
@@ -3112,18 +3323,31 @@ fail:
 }
 
 static PyMappingMethods voidtype_as_mapping = {
-    .mp_length = (lenfunc)voidtype_length,
-    .mp_subscript = (binaryfunc)voidtype_subscript,
-    .mp_ass_subscript = (objobjargproc)voidtype_ass_subscript,
+    // we initialize in-list because in MSVC:
+    // error C7555: use of designated initializers requires at least '/std:c++20'
+    /* mp_length  = */ (lenfunc)voidtype_length,
+    /* mp_subscript  = */ (binaryfunc)voidtype_subscript,
+    /* mp_ass_subscript  = */ (objobjargproc)voidtype_ass_subscript,
 };
 
+static PySequenceMethods make_voidtype_as_sequence() {
+    // we initialize in-line because in MSVC:
+    // error C7555: use of designated initializers requires at least '/std:c++20'
+    // cannot use constexpr because of the castings
+    // > cast that performs the conversions of a reinterpret_cast is not allowed in a constant expression
+    PySequenceMethods t = {};
+    t.sq_length = (lenfunc)voidtype_length;
+    t.sq_item = (ssizeargfunc)voidtype_item;
+    t.sq_ass_item = (ssizeobjargproc)voidtype_ass_item;
+    return t;
+}
 
-static PySequenceMethods voidtype_as_sequence = {
-    .sq_length = (lenfunc)voidtype_length,
-    .sq_item = (ssizeargfunc)voidtype_item,
-    .sq_ass_item = (ssizeobjargproc)voidtype_ass_item,
-};
+static PySequenceMethods voidtype_as_sequence = make_voidtype_as_sequence();
 
+
+//=================
+// buffer protocol
+//=================
 
 /*
  * This function implements simple buffer export for user defined subclasses
@@ -3170,35 +3394,65 @@ gentype_arrtype_getbuffer(PyObject *self, Py_buffer *view, int flags)
     return 0;
 }
 
+template <typename PT>
+constexpr static const char* get_struct_fmt_for_npy_type() {
+    // cannot use npy_<type> because they might be 
+    // the same underlying type but with different name 
+    // and should be treated differently
+    // e.g.
+    // static_assert(std::is_same_v<npy_ubyte, npy_bool>);
+    // static_assert(std::is_same_v<npy_ushort, npy_half>);
+    // static_assert(std::is_same_v<npy_double, npy_longdouble>);
 
-static PyBufferProcs gentype_arrtype_as_buffer = {
-    .bf_getbuffer = (getbufferproc)gentype_arrtype_getbuffer,
-};
+    if constexpr (std::is_same_v<PT, PyBoolScalarObject>) {
+        return "?";
+    } else if constexpr (std::is_same_v<PT, PyByteScalarObject>) {
+        return "b";
+    } else if constexpr (std::is_same_v<PT, PyShortScalarObject>) {
+        return "h";
+    } else if constexpr (std::is_same_v<PT, PyIntScalarObject>) {
+        return "i";
+    } else if constexpr (std::is_same_v<PT, PyLongScalarObject>) {
+        return "l";
+    } else if constexpr (std::is_same_v<PT, PyLongLongScalarObject>) {
+        return "q";
+    } else if constexpr (std::is_same_v<PT, PyUByteScalarObject>) {
+        return "B";
+    } else if constexpr (std::is_same_v<PT, PyUShortScalarObject>) {
+        return "H";
+    } else if constexpr (std::is_same_v<PT, PyUIntScalarObject>) {
+        return "I";
+    } else if constexpr (std::is_same_v<PT, PyULongScalarObject>) {
+        return "L";
+    } else if constexpr (std::is_same_v<PT, PyULongLongScalarObject>) {
+        return "Q";
+    } else if constexpr (std::is_same_v<PT, PyHalfScalarObject>) {
+        return "e";
+    } else if constexpr (std::is_same_v<PT, PyFloatScalarObject>) {
+        return "f";
+    } else if constexpr (std::is_same_v<PT, PyDoubleScalarObject>) {
+        return "d";
+    } else if constexpr (std::is_same_v<PT, PyLongDoubleScalarObject>) {
+        return "g";
+    } else if constexpr (std::is_same_v<PT, PyCFloatScalarObject>) {
+        return "Zf";
+    } else if constexpr (std::is_same_v<PT, PyCDoubleScalarObject>) {
+        return "Zd";
+    } else if constexpr (std::is_same_v<PT, PyCLongDoubleScalarObject>) {
+        return "Zg";
+    }
+}
 
-
-/**begin repeat
- * #name = bool, byte, short, int, long, longlong, ubyte, ushort, uint, ulong,
- *         ulonglong, half, float, double, longdouble, cfloat, cdouble,
- *         clongdouble#
- * #Name = Bool, Byte, Short, Int, Long, LongLong, UByte, UShort, UInt, ULong,
- *         ULongLong, Half, Float, Double, LongDouble, CFloat, CDouble,
- *         CLongDouble#
- * #NAME = BOOL, BYTE, SHORT, INT, LONG, LONGLONG, UBYTE, USHORT, UINT, ULONG,
- *         ULONGLONG, HALF, FLOAT, DOUBLE, LONGDOUBLE, CFLOAT, CDOUBLE,
- *         CLONGDOUBLE#
- * #fmt = ?, b, h, i, l, q, B, H, I, L, Q, e, f, d, g, Zf, Zd, Zg#
- */
-
+template <typename T, typename PT>
 static int
-@name@_getbuffer(PyObject *self, Py_buffer *view, int flags)
+dunder_buffer_impl1(PyObject *self, Py_buffer *view, int flags)
 {
     if ((flags & PyBUF_WRITEABLE) == PyBUF_WRITEABLE) {
         PyErr_SetString(PyExc_BufferError, "scalar buffer is readonly");
         return -1;
     }
-    Py@Name@ScalarObject *scalar = (Py@Name@ScalarObject *)self;
 
-    static char fmt[3] = "@fmt@";
+    auto *scalar = (PT *)self;
 
     view->ndim = 0;
     view->len = sizeof(scalar->obval);
@@ -3217,17 +3471,10 @@ static int
         return 0;
     }
 
-    view->format = fmt;
+    view->format = (char*)get_struct_fmt_for_npy_type<PT>();
 
     return 0;
 }
-
-static PyBufferProcs @name@_arrtype_as_buffer = {
-    .bf_getbuffer = @name@_getbuffer,
-    /* No need to release the buffer */
-};
-
-/**end repeat**/
 
 static int
 unicode_getbuffer(PyObject *self, Py_buffer *view, int flags)
@@ -3275,7 +3522,7 @@ unicode_getbuffer(PyObject *self, Py_buffer *view, int flags)
         view->format = scalar->buffer_fmt;
     }
     else {
-        scalar->buffer_fmt = PyMem_Malloc(22);
+        scalar->buffer_fmt = (char*)PyMem_Malloc(22);
         if (scalar->buffer_fmt == NULL) {
             Py_SETREF(view->obj, NULL);
             return -1;
@@ -3287,25 +3534,15 @@ unicode_getbuffer(PyObject *self, Py_buffer *view, int flags)
     return 0;
 }
 
-static PyBufferProcs unicode_arrtype_as_buffer = {
-    .bf_getbuffer = unicode_getbuffer,
-    /* No need to release the buffer */
-};
-
-
-/**begin repeat
- * #name = datetime, timedelta#
- * #Name = Datetime, Timedelta#
- */
-
+template <typename T, typename PT>
 static int
-@name@_getbuffer(PyObject *self, Py_buffer *view, int flags)
+dunder_buffer_impl2(PyObject *self, Py_buffer *view, int flags)
 {
     if ((flags & PyBUF_WRITEABLE) == PyBUF_WRITEABLE) {
         PyErr_SetString(PyExc_BufferError, "scalar buffer is readonly");
         return -1;
     }
-    Py@Name@ScalarObject *scalar = (Py@Name@ScalarObject *)self;
+    auto *scalar = (PT *)self;
 
     view->ndim = 1;
     view->len = 8;
@@ -3327,31 +3564,61 @@ static int
     }
 
     /* export datetime scalars as bytes (although arrays are not exported) */
-    view->format = "B";
+    view->format = NULL;  // same as "B"
 
     return 0;
 }
 
-static PyBufferProcs @name@_arrtype_as_buffer = {
-        .bf_getbuffer = @name@_getbuffer,
+constexpr static auto make_pybufferprocs(getbufferproc getbufferproc_) {
+    // we initialize in-list because in MSVC:
+    // error C7555: use of designated initializers requires at least '/std:c++20'
+    return PyBufferProcs {
+        /* .bf_getbuffer = */ getbufferproc_,
         /* No need to release the buffer */
-};
+    };
+}
 
-/**end repeat**/
+static auto unicode_arrtype_as_buffer = make_pybufferprocs(unicode_getbuffer);
+static auto gentype_arrtype_as_buffer = make_pybufferprocs(gentype_arrtype_getbuffer);
 
-static PyBufferProcs void_arrtype_as_buffer = {
-        .bf_getbuffer = void_getbuffer,  /* defined in buffer.c */
-        /* No need to release the buffer */
-};
+static auto bool_arrtype_as_buffer = make_pybufferprocs(dunder_buffer_impl1<npy_bool, PyBoolScalarObject>);
+static auto byte_arrtype_as_buffer = make_pybufferprocs(dunder_buffer_impl1<npy_byte, PyByteScalarObject>);
+static auto short_arrtype_as_buffer = make_pybufferprocs(dunder_buffer_impl1<npy_short, PyShortScalarObject>);
+static auto int_arrtype_as_buffer = make_pybufferprocs(dunder_buffer_impl1<npy_int, PyIntScalarObject>);
+static auto long_arrtype_as_buffer = make_pybufferprocs(dunder_buffer_impl1<npy_long, PyLongScalarObject>);
+static auto longlong_arrtype_as_buffer = make_pybufferprocs(dunder_buffer_impl1<npy_longlong, PyLongLongScalarObject>);
+static auto ubyte_arrtype_as_buffer = make_pybufferprocs(dunder_buffer_impl1<npy_ubyte, PyUByteScalarObject>);
+static auto ushort_arrtype_as_buffer = make_pybufferprocs(dunder_buffer_impl1<npy_ushort, PyUShortScalarObject>);
+static auto uint_arrtype_as_buffer = make_pybufferprocs(dunder_buffer_impl1<npy_uint, PyUIntScalarObject>);
+static auto ulong_arrtype_as_buffer = make_pybufferprocs(dunder_buffer_impl1<npy_ulong, PyULongScalarObject>);
+static auto ulonglong_arrtype_as_buffer = make_pybufferprocs(dunder_buffer_impl1<npy_ulonglong, PyULongLongScalarObject>);
+static auto half_arrtype_as_buffer = make_pybufferprocs(dunder_buffer_impl1<npy_half, PyHalfScalarObject>);
+static auto float_arrtype_as_buffer = make_pybufferprocs(dunder_buffer_impl1<npy_float, PyFloatScalarObject>);
+static auto double_arrtype_as_buffer = make_pybufferprocs(dunder_buffer_impl1<npy_double, PyDoubleScalarObject>);
+static auto longdouble_arrtype_as_buffer = make_pybufferprocs(dunder_buffer_impl1<npy_longdouble, PyLongDoubleScalarObject>);
+static auto cfloat_arrtype_as_buffer = make_pybufferprocs(dunder_buffer_impl1<npy_cfloat, PyCFloatScalarObject>);
+static auto cdouble_arrtype_as_buffer = make_pybufferprocs(dunder_buffer_impl1<npy_cdouble, PyCDoubleScalarObject>);
+static auto clongdouble_arrtype_as_buffer = make_pybufferprocs(dunder_buffer_impl1<npy_clongdouble, PyCLongDoubleScalarObject>);
+
+static auto datetime_arrtype_as_buffer = make_pybufferprocs(dunder_buffer_impl2<npy_datetime, PyDatetimeScalarObject>);
+static auto timedelta_arrtype_as_buffer = make_pybufferprocs(dunder_buffer_impl2<npy_timedelta, PyTimedeltaScalarObject>);
+
+static auto void_arrtype_as_buffer = make_pybufferprocs(void_getbuffer);  /* defined in buffer.c */
+
+//=====================
+// end buffer protocol
+//=====================
 
 
 #define BASEFLAGS Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE
 #define LEAFFLAGS  Py_TPFLAGS_DEFAULT
 
 NPY_NO_EXPORT PyTypeObject PyGenericArrType_Type = {
+    // we initialize in-list because in MSVC:
+    // error C7555: use of designated initializers requires at least '/std:c++20'
     PyVarObject_HEAD_INIT(NULL, 0)
-    .tp_name = "numpy.generic",
-    .tp_basicsize = sizeof(PyObject),
+    /* .tp_name = */ "numpy.generic",
+    /* .tp_basicsize = */ sizeof(PyObject),
 };
 
 
@@ -3450,11 +3717,11 @@ static PyObject *
     /* TODO: include type name in error message, which is not @name@ */
     PyObject *obj = NULL;
 #if defined(_@TYPE@_IS_CDOUBLE) || defined(_@TYPE@_IS_CFLOAT)
-    static char *kwnames[] = {"", "", NULL};  /* positional-only */
-    static char *parse_error = "Could not convert arguments into a complex scalar. '%R' given.";
+    static const char *kwnames[] = {"", "", NULL};  /* positional-only */
+    static const char *parse_error = "Could not convert arguments into a complex scalar. '%R' given.";
     PyObject *real_obj = NULL;
     PyObject *imag_obj = NULL;
-    if (!PyArg_ParseTupleAndKeywords(args, kwds, "|OO", kwnames, &real_obj, &imag_obj)) {
+    if (!PyArg_ParseTupleAndKeywords(args, kwds, "|OO", (char **)kwnames, &real_obj, &imag_obj)) {
         return NULL;
     }
     if (!((imag_obj == NULL) ||
@@ -3474,8 +3741,8 @@ static PyObject *
         }
     }
 #else
-    static char *kwnames[] = {"", NULL};  /* positional-only */
-    if (!PyArg_ParseTupleAndKeywords(args, kwds, "|O", kwnames, &obj)) {
+    static const char *kwnames[] = {"", NULL};  /* positional-only */
+    if (!PyArg_ParseTupleAndKeywords(args, kwds, "|O", (char **)kwnames, &obj)) {
         return NULL;
     }
 #endif
@@ -3564,8 +3831,8 @@ static PyObject *
 object_arrtype_new(PyTypeObject *NPY_UNUSED(type), PyObject *args, PyObject *kwds)
 {
     PyObject *obj = Py_None;
-    static char *kwnames[] = {"", NULL};  /* positional-only */
-    if (!PyArg_ParseTupleAndKeywords(args, kwds, "|O:object_", kwnames, &obj)) {
+    static const char *kwnames[] = {"", NULL};  /* positional-only */
+    if (!PyArg_ParseTupleAndKeywords(args, kwds, "|O:object_", (char **)kwnames, &obj)) {
         return NULL;
     }
     PyArray_Descr *typecode = PyArray_DescrFromType(NPY_OBJECT);
@@ -3590,8 +3857,8 @@ static PyObject *
     PyObject *obj = NULL, *meta_obj = NULL;
     Py@Name@ScalarObject *ret;
 
-    static char *kwnames[] = {"", "", NULL};  /* positional-only */
-    if (!PyArg_ParseTupleAndKeywords(args, kwds, "|OO", kwnames, &obj, &meta_obj)) {
+    static const char *kwnames[] = {"", "", NULL};  /* positional-only */
+    if (!PyArg_ParseTupleAndKeywords(args, kwds, "|OO", (char **)kwnames, &obj, &meta_obj)) {
         return NULL;
     }
 
@@ -3616,7 +3883,7 @@ static PyObject *
          * A unit of -1 signals that convert_pyobject_to_datetime
          * should populate.
          */
-        ret->obmeta.base = -1;
+        ret->obmeta.base = NPY_DATETIMEUNIT::NPY_FR_ERROR;
     }
 
     if (obj == NULL) {
@@ -3649,8 +3916,8 @@ bool_arrtype_new(PyTypeObject *NPY_UNUSED(type), PyObject *args, PyObject *kwds)
     PyObject *obj = NULL;
     PyArrayObject *arr;
 
-    static char *kwnames[] = {"", NULL};  /* positional-only */
-    if (!PyArg_ParseTupleAndKeywords(args, kwds, "|O:bool_", kwnames, &obj)) {
+    static const char *kwnames[] = {"", NULL};  /* positional-only */
+    if (!PyArg_ParseTupleAndKeywords(args, kwds, "|O:bool_", (char **)kwnames, &obj)) {
         return NULL;
     }
     if (obj == NULL) {
@@ -3734,12 +4001,18 @@ static PyNumberMethods @name@_arrtype_as_number;
 /**end repeat**/
 
 /* Arithmetic methods -- only so we can override &, |, ^. */
-NPY_NO_EXPORT PyNumberMethods bool_arrtype_as_number = {
-    .nb_bool = (inquiry)bool_arrtype_nonzero,
-    .nb_and = (binaryfunc)bool_arrtype_and,
-    .nb_xor = (binaryfunc)bool_arrtype_xor,
-    .nb_or = (binaryfunc)bool_arrtype_or,
-};
+constexpr static PyNumberMethods make_bool_arrtype_as_number() {
+    // we initialize in-line because in MSVC:
+    // error C7555: use of designated initializers requires at least '/std:c++20'
+    PyNumberMethods t = {};
+    t.nb_bool = (inquiry)bool_arrtype_nonzero;
+    t.nb_and = (binaryfunc)bool_arrtype_and;
+    t.nb_xor = (binaryfunc)bool_arrtype_xor;
+    t.nb_or = (binaryfunc)bool_arrtype_or;
+    return t;
+}
+
+NPY_NO_EXPORT PyNumberMethods bool_arrtype_as_number = make_bool_arrtype_as_number();
 
 static PyObject *
 void_arrtype_new(PyTypeObject *type, PyObject *args, PyObject *kwds)
@@ -3747,8 +4020,8 @@ void_arrtype_new(PyTypeObject *type, PyObject *args, PyObject *kwds)
     PyObject *obj, *arr;
     PyArray_Descr *descr = NULL;
 
-    static char *kwnames[] = {"", "dtype", NULL};
-    if (!PyArg_ParseTupleAndKeywords(args, kwds, "O|O&:void", kwnames,
+    static const char *kwnames[] = {"", "dtype", NULL};
+    if (!PyArg_ParseTupleAndKeywords(args, kwds, "O|O&:void", (char **)kwnames,
             &obj, &PyArray_DescrConverter2, &descr)) {
         return NULL;
     }
@@ -3782,7 +4055,7 @@ void_arrtype_new(PyTypeObject *type, PyObject *args, PyObject *kwds)
         if (memu == 0) {
             memu = 1;
         }
-        destptr = npy_alloc_cache_zero(memu, 1);
+        destptr = (char*)npy_alloc_cache_zero(memu, 1);
         if (destptr == NULL) {
             return PyErr_NoMemory();
         }
@@ -4086,19 +4359,29 @@ object_arrtype_inplace_repeat(PyObjectScalarObject *self, Py_ssize_t count)
     return PySequence_InPlaceRepeat(self->obval, count);
 }
 
-static PySequenceMethods object_arrtype_as_sequence = {
-    .sq_length = (lenfunc)object_arrtype_length,
-    .sq_concat = (binaryfunc)object_arrtype_concat,
-    .sq_repeat = (ssizeargfunc)object_arrtype_repeat,
-    .sq_contains = (objobjproc)object_arrtype_contains,
-    .sq_inplace_concat = (binaryfunc)object_arrtype_inplace_concat,
-    .sq_inplace_repeat = (ssizeargfunc)object_arrtype_inplace_repeat,
+static PySequenceMethods make_object_arrtype_as_sequence() {
+    // we initialize in-line because in MSVC:
+    // error C7555: use of designated initializers requires at least '/std:c++20'
+    // cannot use constexpr because of the castings
+    // > cast that performs the conversions of a reinterpret_cast is not allowed in a constant expression
+    PySequenceMethods t = {};
+    t.sq_length = (lenfunc)object_arrtype_length;
+    t.sq_concat = (binaryfunc)object_arrtype_concat;
+    t.sq_repeat = (ssizeargfunc)object_arrtype_repeat;
+    t.sq_contains = (objobjproc)object_arrtype_contains;
+    t.sq_inplace_concat = (binaryfunc)object_arrtype_inplace_concat;
+    t.sq_inplace_repeat = (ssizeargfunc)object_arrtype_inplace_repeat;
+    return t;
 };
 
+static PySequenceMethods object_arrtype_as_sequence = make_object_arrtype_as_sequence();
+
 static PyMappingMethods object_arrtype_as_mapping = {
-    .mp_length = (lenfunc)object_arrtype_length,
-    .mp_subscript = (binaryfunc)object_arrtype_subscript,
-    .mp_ass_subscript = (objobjargproc)object_arrtype_ass_subscript,
+    // we initialize in-list because in MSVC:
+    // error C7555: use of designated initializers requires at least '/std:c++20'
+    /* .mp_length = */ (lenfunc)object_arrtype_length,
+    /* .mp_subscript = */ (binaryfunc)object_arrtype_subscript,
+    /* .mp_ass_subscript = */ (objobjargproc)object_arrtype_ass_subscript,
 };
 
 static int
@@ -4128,8 +4411,10 @@ object_arrtype_releasebuffer(PyObjectScalarObject *self, Py_buffer *view)
 }
 
 static PyBufferProcs object_arrtype_as_buffer = {
-    .bf_getbuffer = (getbufferproc)object_arrtype_getbuffer,
-    .bf_releasebuffer = (releasebufferproc)object_arrtype_releasebuffer,
+    // we initialize in-list because in MSVC:
+    // error C7555: use of designated initializers requires at least '/std:c++20'
+    /* .bf_getbuffer = */ (getbufferproc)object_arrtype_getbuffer,
+    /* .bf_releasebuffer = */ (releasebufferproc)object_arrtype_releasebuffer,
 };
 
 static PyObject *
@@ -4138,19 +4423,26 @@ object_arrtype_call(PyObjectScalarObject *obj, PyObject *args, PyObject *kwds)
     return PyObject_Call(obj->obval, args, kwds);
 }
 
-NPY_NO_EXPORT PyTypeObject PyObjectArrType_Type = {
-    PyVarObject_HEAD_INIT(NULL, 0)
-    .tp_name = "numpy." NPY_OBJECT_name,
-    .tp_basicsize = sizeof(PyObjectScalarObject),
-    .tp_dealloc = (destructor)object_arrtype_dealloc,
-    .tp_as_sequence = &object_arrtype_as_sequence,
-    .tp_as_mapping = &object_arrtype_as_mapping,
-    .tp_call = (ternaryfunc)object_arrtype_call,
-    .tp_getattro = (getattrofunc)object_arrtype_getattro,
-    .tp_setattro = (setattrofunc)object_arrtype_setattro,
-    .tp_as_buffer = &object_arrtype_as_buffer,
-    .tp_alloc = object_arrtype_alloc,
+static PyTypeObject make_PyObjectArrType_Type() {
+    // we initialize in-line because in MSVC:
+    // error C7555: use of designated initializers requires at least '/std:c++20'
+    // cannot use constexpr because of the castings
+    // > cast that performs the conversions of a reinterpret_cast is not allowed in a constant expression
+    PyTypeObject t = { PyVarObject_HEAD_INIT(NULL, 0) };
+    t.tp_name = "numpy." NPY_OBJECT_name;
+    t.tp_basicsize = sizeof(PyObjectScalarObject);
+    t.tp_dealloc = (destructor)object_arrtype_dealloc;
+    t.tp_as_sequence = &object_arrtype_as_sequence;
+    t.tp_as_mapping = &object_arrtype_as_mapping;
+    t.tp_call = (ternaryfunc)object_arrtype_call;
+    t.tp_getattro = (getattrofunc)object_arrtype_getattro;
+    t.tp_setattro = (setattrofunc)object_arrtype_setattro;
+    t.tp_as_buffer = &object_arrtype_as_buffer;
+    t.tp_alloc = object_arrtype_alloc;
+    return t;
 };
+
+NPY_NO_EXPORT PyTypeObject PyObjectArrType_Type = make_PyObjectArrType_Type();
 
 static PyObject *
 gen_arrtype_subscript(PyObject *self, PyObject *key)
@@ -4194,16 +4486,21 @@ gen_arrtype_subscript(PyObject *self, PyObject *key)
  */
 
 NPY_NO_EXPORT PyTypeObject Py@Name@ArrType_Type = {
+    // we initialize in-list because in MSVC:
+    // error C7555: use of designated initializers requires at least '/std:c++20'
     PyVarObject_HEAD_INIT(NULL, 0)
-    .tp_name = "numpy." NPY_@NAME@_name,
-    .tp_basicsize = sizeof(Py@Name@ScalarObject),
+    /* .tp_name = */ "numpy." NPY_@NAME@_name,
+    /* .tp_basicsize = */ sizeof(Py@Name@ScalarObject),
 };
 
 /**end repeat**/
 
 
 static PyMappingMethods gentype_as_mapping = {
-    .mp_subscript = (binaryfunc)gen_arrtype_subscript,
+    // we initialize in-list because in MSVC:
+    // error C7555: use of designated initializers requires at least '/std:c++20'
+    /* .mp_length = */ NULL,
+    /* .mp_subscript = */ (binaryfunc)gen_arrtype_subscript,
 };
 
 
