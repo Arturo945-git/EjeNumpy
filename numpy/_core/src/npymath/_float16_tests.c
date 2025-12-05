@@ -1,9 +1,7 @@
-#include <stdio.h>
 #define PY_SSIZE_T_CLEAN
 #include <Python.h>
 
 #define NPY_NO_DEPRECATED_API NPY_API_VERSION
-#include "numpy/ndarraytypes.h"
 #include "numpy/arrayobject.h"
 #include "numpy/npy_common.h"
 #include "common.h"  /* for error_converting */
@@ -59,6 +57,7 @@ float16tests_float_to_float16(PyObject *NPY_UNUSED(self), PyObject *args)
     npy_half h = npy_float_to_float16((float)f);
     return PyLong_FromUnsignedLong((unsigned long)(npy_uint16)h);
 }
+
 static PyMethodDef float16_tests_methods[] = {
     {"float16_to_float", float16tests_float16_to_float, METH_VARARGS,
      "Convert float16 to float32"},
@@ -71,38 +70,37 @@ static PyMethodDef float16_tests_methods[] = {
     {NULL, NULL, 0, NULL}  /* sentinel */
 };
 
+static int
+float16tests_exec(PyObject *m)
+{
+    Py_INCREF(m);
+    if (PyModule_AddObject(m, "float16", m) < 0) {
+        Py_DECREF(m);
+        return -1;
+    }
+
+    return 0;
+}
+
+static PyModuleDef_Slot float16tests_slots[] = {
+#ifdef Py_GIL_DISABLED
+    {Py_mod_gil, Py_MOD_GIL_NOT_USED},
+#endif
+    {Py_mod_exec, float16tests_exec},
+    {0, NULL}
+};
+
 static struct PyModuleDef float16tests_moduledef = {
     PyModuleDef_HEAD_INIT,
-    "_float16_tests",
-    "Internal float16 helper functions for testing.",
-    -1,
-    float16_tests_methods,
-    NULL,
-    NULL,
-    NULL,
-    NULL
+    .m_name = "_float16_tests",
+    .m_doc = "Internal float16 helper functions for testing.",
+    .m_size = 0,  /* multi-phase */
+    .m_methods = float16_tests_methods,
+    .m_slots = float16tests_slots,
 };
 
 PyMODINIT_FUNC
 PyInit__float16_tests(void)
 {
-    PyObject *m;
-
-    import_array();
-    if (PyErr_Occurred()) {
-        return NULL;
-    }
-
-    m = PyModule_Create(&float16tests_moduledef);
-    if (m == NULL) {
-        return NULL;
-    }
-
-    Py_INCREF(m);
-    if (PyModule_AddObject(m, "float16", m) < 0) {
-        Py_DECREF(m);
-        return NULL;
-    }
-
-    return m;
+    return PyModuleDef_Init(&float16tests_moduledef);
 }

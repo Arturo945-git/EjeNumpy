@@ -121,18 +121,32 @@ static inline void _npy_float16_header_underflow(void);
 /* Header-only FP status handlers for float16.h */
 static inline void _npy_float16_header_invalid(void)
 {
+#if defined(FE_INVALID)
     feraiseexcept(FE_INVALID);
+#else
+    (void)0;
+#endif
 }
 
 static inline void _npy_float16_header_overflow(void)
 {
+#if defined(FE_OVERFLOW)
     feraiseexcept(FE_OVERFLOW);
+#else
+    (void)0;
+#endif
 }
 
 static inline void _npy_float16_header_underflow(void)
 {
+#if defined(FE_UNDERFLOW)
     feraiseexcept(FE_UNDERFLOW);
+#else
+    (void)0;
+#endif
 }
+
+
 
 /* Bit-Level Conversions */
 static inline npy_uint16 npy_floatbits_to_float16bits(npy_uint32 f)

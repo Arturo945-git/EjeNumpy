@@ -1,8 +1,6 @@
-import math
-
-import numpy as np
 import pytest
 
+import numpy as np
 from numpy._core._float16_tests import float16 as h
 
 # Helpers
